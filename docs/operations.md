@@ -30,6 +30,9 @@ bash scripts/validate_hls.sh out/nature
 bash scripts/cleanup.sh out/nature 300
 
 # 5. Publish (dry-run first, then for real)
+#    GitHub Pages staging (target URL /nature/index.m3u8):
+CONFIG_FILE=none bash scripts/stage_pages.sh out/nature _site
+#    Or own server via rsync-over-SSH:
 DRY_RUN=1 bash scripts/publish.sh out/nature
 bash scripts/publish.sh out/nature
 ```
@@ -60,6 +63,9 @@ Play it locally with any HLS player or:
 | Watermark invisible | Wrong `LOGO_PATH` or white logo on bright scene | Confirm path; overlay is always top-right, white text by design |
 | `publish without credentials` / missing secrets | `DEPLOY_HOST/USER/PATH` not set | Configure deployment secrets/variables (docs/deployment.md) |
 | Publish verify step fails | `PUBLIC_URL` not reachable, wrong path, wrong content | Check DNS/TLS/web root mapping; `curl -I "$PUBLIC_URL"` |
+| Pages URL returns 404 | Pages not enabled, wrong custom domain, or no deploy yet | Run `deploy.yml` (method `github-pages`); confirm Settings → Pages source = GitHub Actions and custom domain = `cnd.kafi-tv.xyz.ci` |
+| Pages HTTPS certificate mismatch | Cert not provisioned yet after setting custom domain | Wait for GitHub Pages certificate provisioning, then enable Enforce HTTPS |
+| `gh run download` fails in deploy | Artifact expired (3 days) or wrong run ID | Re-run `HLS Run (bounded)`, then deploy with the new run ID |
 | Playlist contains old segments | Normal sliding window; cleanup only removes unreferenced files older than `STALE_SEGMENT_AGE` | Tune `HLS_LIST_SIZE` / `SEGMENT_DURATION`; run `cleanup.sh` |
 | `watermark generator --check` fails in CI | `assets/` modified without regenerating | Run `node scripts/make_watermark.mjs` and commit both files |
 

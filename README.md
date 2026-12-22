@@ -5,15 +5,18 @@ overlays a clean, text-only "KaFi TV / NATURE" watermark in the top-right
 corner of an authorized HLS source and produces a standards-compliant HLS
 output (`index.m3u8` + MPEG-TS segments).
 
-The host that serves the output is deliberately not baked in. The target URL
-for the public deployment is configured as:
+The target URL for the public deployment is:
 
 ```
 https://cnd.kafi-tv.xyz.ci/nature/index.m3u8
 ```
 
-Publishing to that URL requires external hosting infrastructure that this
-repository does not create or assume (see [docs/deployment.md](docs/deployment.md)).
+The domain's DNS CNAME already points `cnd.kafi-tv.xyz.ci` → `kafi-1.github.io`.
+The `Deploy HLS Artifact` workflow stages and publishes the HLS output to
+GitHub Pages (`method: github-pages`, default). The repository Pages site
+must be enabled once with custom domain `cnd.kafi-tv.xyz.ci` (see
+[docs/deployment.md](docs/deployment.md)). An rsync-over-SSH publish path is
+also included as an alternative provider.
 
 ## Repository layout
 
@@ -29,6 +32,7 @@ scripts/
   cleanup.sh            safe removal of expired/unreferenced segments
   validate_hls.sh       playlist + segment integrity validation
   publish.sh            provider-neutral deployment interface (rsync over SSH)
+  stage_pages.sh        stages validated HLS + CNAME for GitHub Pages
   lib/common.sh         shared helpers (config, sequence math, validation bits)
 tests/
   run_tests.sh          unit tests (no ffmpeg/network needed)
@@ -37,7 +41,7 @@ tests/
 .github/workflows/
   ci.yml                environment setup, ffmpeg install, tests, branding test
   hls-run.yml           bounded manual HLS generation run (workflow_dispatch)
-  deploy.yml            deployment interface for a generated artifact
+  deploy.yml            deployment interface (github-pages or rsync-ssh)
   error-report.yml      opens/updates an issue when a workflow fails
 docs/
   architecture.md       pipeline design and failure handling
@@ -110,8 +114,13 @@ See [docs/architecture.md](docs/architecture.md) for details.
   `config/channel.env.example` is provided only as a configured test source;
   do not assume permission to redistribute or modify it. Actual processing
   must use a source you are authorized to use.
-- **Deployment target is external infrastructure.** `cnd.kafi-tv.xyz.ci`
-  hosting/DNS/TLS and SSH credentials are not provided by this repo.
+- **Deployment target is external infrastructure.** DNS CNAME for
+  `cnd.kafi-tv.xyz.ci` exists, but enabling the GitHub Pages site, setting
+  its custom domain/HTTPS, and SSH credentials (for the alternative rsync
+  method) are repository/account operations this repo cannot perform by
+  itself. GitHub Pages also publishes snapshots per deploy (soft limits:
+  1 GB site, 100 GB/month bandwidth, ~10 builds/hour), so it is suitable for
+  short/bounded publishes, not continuous 24/7 streaming.
 - **Watermark PNG uses a built-in vector font definition.** No external font
   is required on runners; if you need a licensed brand font, replace the
   glyphs or render the SVG with your fonts and update the PNG accordingly.

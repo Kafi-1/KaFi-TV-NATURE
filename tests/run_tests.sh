@@ -157,5 +157,31 @@ expect_failure "publish rejects unsafe remote path" bash -c "
   bash '$ROOT/scripts/publish.sh' '$WORK/fixture' >/dev/null
 "
 
+# --- GitHub Pages staging ---
+make_hls_fixture "$WORK/pages-src" 7 3
+printf stale > "$WORK/pages-src/seg_000099.ts"
+printf note > "$WORK/pages-src/notes.txt"
+expect_success "stage_pages stages valid HLS" bash -c "
+  export CONFIG_FILE=none
+  bash '$ROOT/scripts/stage_pages.sh' '$WORK/pages-src' '$WORK/site' >/dev/null
+"
+[[ "$(cat "$WORK/site/CNAME")" == "cnd.kafi-tv.xyz.ci" ]] && ok || bad "staged CNAME content"
+[[ -f "$WORK/site/.nojekyll" ]] && ok || bad "staged .nojekyll"
+[[ -f "$WORK/site/nature/index.m3u8" ]] && ok || bad "staged playlist under /nature/"
+[[ -f "$WORK/site/nature/seg_000007.ts" && -f "$WORK/site/nature/seg_000009.ts" ]] && ok || bad "staged referenced segments"
+[[ ! -f "$WORK/site/nature/seg_000099.ts" && ! -f "$WORK/site/nature/notes.txt" ]] && ok || bad "stage_pages must copy only referenced segments"
+expect_failure "stage_pages rejects invalid HLS" bash -c "
+  export CONFIG_FILE=none
+  bash '$ROOT/scripts/stage_pages.sh' '$WORK/bad-missing' '$WORK/site-bad' >/dev/null
+"
+expect_failure "stage_pages rejects invalid custom domain" bash -c "
+  export CONFIG_FILE=none PAGES_CUSTOM_DOMAIN='https://evil.example/'
+  bash '$ROOT/scripts/stage_pages.sh' '$WORK/pages-src' '$WORK/site-bad' >/dev/null
+"
+expect_failure "stage_pages rejects unsafe subdir" bash -c "
+  export CONFIG_FILE=none PAGES_SUBDIR='../x'
+  bash '$ROOT/scripts/stage_pages.sh' '$WORK/pages-src' '$WORK/site-bad' >/dev/null
+"
+
 printf '\nunit tests: %s passed, %s failed\n' "$pass" "$fail"
 (( fail == 0 ))

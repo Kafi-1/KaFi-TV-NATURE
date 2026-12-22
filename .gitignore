@@ -4,6 +4,7 @@ config/*.local.env
 
 # Generated output and logs
 out/
+_site/
 logs/
 *.log
 

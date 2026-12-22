@@ -1,10 +1,12 @@
 name: Deploy HLS Artifact
 
 # Deployment interface: publishes the hls-output artifact produced by a
-# previous "HLS Run (bounded)" workflow run to the configured host.
-# Segments are uploaded first, then the playlist is replaced atomically
-# (upload to index.m3u8.upload + rename). Nothing is published unless it
-# passes scripts/validate_hls.sh.
+# previous "HLS Run (bounded)" workflow run.
+#   - github-pages (default): stages CNAME + /nature/ HLS files and deploys
+#     through GitHub Pages Actions (DNS: cnd -> kafi-1.github.io).
+#   - rsync-ssh: uploads segments first, then atomically replaces the playlist
+#     on your own server.
+# Nothing is published unless it passes scripts/validate_hls.sh.
 
 on:
   workflow_dispatch:
@@ -14,18 +16,101 @@ on:
         required: true
         default: ''
         type: string
+      method:
+        description: 'Publishing target'
+        required: true
+        default: 'github-pages'
+        type: choice
+        options:
+          - github-pages
+          - rsync-ssh
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: deploy-hls
+  group: deploy-hls-${{ inputs.method }}
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Publish HLS artifact
+  github-pages:
+    name: Publish to GitHub Pages
+    if: ${{ inputs.method == 'github-pages' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate run ID and download artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::run_id must be a numeric workflow run ID"
+            exit 1
+          fi
+          mkdir -p out/nature
+          gh run download "$RUN_ID" -n hls-output -D out/nature
+
+      - name: Validate and stage Pages site
+        env:
+          CONFIG_FILE: none
+          PAGES_CUSTOM_DOMAIN: ${{ vars.PAGES_CUSTOM_DOMAIN || 'cnd.kafi-tv.xyz.ci' }}
+          PAGES_SUBDIR: nature
+        run: |
+          set -euo pipefail
+          bash scripts/validate_hls.sh out/nature
+          bash scripts/stage_pages.sh out/nature _site
+          cat _site/CNAME
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Job summary
+        if: always()
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          {
+            echo "### GitHub Pages deploy result: ${{ job.status }}"
+            echo ""
+            echo "- Source artifact run ID: \`${RUN_ID}\`"
+            echo "- Site root: \`_site\` (CNAME + .nojekyll + /nature/)"
+            echo "- Playlist URL: https://${{ vars.PAGES_CUSTOM_DOMAIN || 'cnd.kafi-tv.xyz.ci' }}/nature/index.m3u8"
+            echo "- Custom domain and HTTPS must be enabled once in Settings → Pages."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  rsync-ssh:
+    name: Publish via rsync over SSH
+    if: ${{ inputs.method == 'rsync-ssh' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -89,7 +174,7 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           {
-            echo "### Deploy result: ${{ job.status }}"
+            echo "### rsync-ssh deploy result: ${{ job.status }}"
             echo ""
             echo "- Source artifact run ID: \`${RUN_ID}\`"
             echo "- Playlist is replaced atomically after uploading segments."

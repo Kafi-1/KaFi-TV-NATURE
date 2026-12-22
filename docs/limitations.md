@@ -35,12 +35,19 @@
 ## Deployment target
 
 - `https://cnd.kafi-tv.xyz.ci/nature/index.m3u8` is the configured target.
-  This repository does not create or manage that DNS name, TLS certificate,
-  web server, CDN, or SSH credentials. Publishing fails clearly if the
-  deployment secrets are missing.
-- No Cloudflare dependency and no VPS assumption: the publish interface is
-  provider-neutral rsync-over-SSH, and the generation scripts only need a
-  writable directory.
+  DNS already has `cnd.kafi-tv.xyz.ci CNAME kafi-1.github.io`, but enabling
+  the GitHub Pages site, setting its custom domain/HTTPS, and providing any
+  SSH credentials are repository/account operations outside this repo's
+  control. Publishing fails clearly if required configuration is missing.
+- GitHub Pages hosting is snapshot-based and subject to GitHub Pages soft
+  limits (1 GB published site, 100 GB/month bandwidth, ~10 builds/hour).
+  Every deploy replaces the previous snapshot and old segments disappear;
+  Pages is suitable for short bounded publishes/testing, not continuous
+  live HLS. Continuous output needs a persistent host running
+  `scripts/run_channel.sh`.
+- No Cloudflare dependency and no VPS assumption: generation only needs a
+  writable directory, and the alternative publish interface is
+  provider-neutral rsync-over-SSH.
 
 ## Watermark/typography
 

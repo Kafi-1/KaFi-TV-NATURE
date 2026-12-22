@@ -106,8 +106,16 @@ upload.
 
 ## Publishing (provider-neutral)
 
-`scripts/publish.sh` is the deployment interface. The default and only
-implemented transport is rsync over SSH to a host you control:
+Two publishing paths share the same rule — validate first, never expose a
+playlist pointing at missing segments:
+
+- **GitHub Pages** (`scripts/stage_pages.sh`): copies only the referenced
+  segments plus `index.m3u8` into `_site/nature/`, writes `_site/CNAME`
+  (`cnd.kafi-tv.xyz.ci`) and `.nojekyll`, then the deploy workflow uploads
+  the directory with `actions/upload-pages-artifact` and
+  `actions/deploy-pages`. Each deploy is an atomic snapshot replacement of
+  the site.
+- **rsync over SSH** (`scripts/publish.sh`) to a host you control:
 
 1. `mkdir -p` the remote directory (operator-provided absolute path).
 2. Upload `seg_*.ts` (new unique names; nothing references them yet).

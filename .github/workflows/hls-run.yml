@@ -14,7 +14,7 @@ on:
         default: '5'
         type: string
       deploy:
-        description: 'Publish generated HLS after the run (needs deployment secrets)'
+        description: 'Publish generated HLS via rsync-ssh after the run (needs deployment secrets). For GitHub Pages use the "Deploy HLS Artifact" workflow instead.'
         required: true
         default: false
         type: boolean

@@ -4,6 +4,9 @@
 # Requires ffmpeg, ffprobe and node. Verifies:
 #   - branding to HLS works and playlist validates
 #   - restart continues sequence numbers with EXT-X-DISCONTINUITY (append_list)
+#   - continuous mode (MAX_RUN_SECONDS=0) keeps generating segments while
+#     running and the live playlist window advances, then stops cleanly on
+#     SIGTERM with a valid playlist
 #   - bounded run stops on time, output dimensions are preserved
 #   - unreachable source exits non-zero instead of silently succeeding
 # Usage: tests/integration_hls.sh
@@ -20,7 +23,12 @@ need_cmd node
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/kafi-hls-it.XXXXXX")"
 SERVER_PID=""
+LIVE_PID=""
 cleanup_all() {
+  if [[ -n "$LIVE_PID" ]] && kill -0 "$LIVE_PID" 2>/dev/null; then
+    kill -TERM "$LIVE_PID" 2>/dev/null || true
+    wait "$LIVE_PID" 2>/dev/null || true
+  fi
   if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
@@ -90,13 +98,49 @@ window="$(grep -c '^#EXTINF:' "$out/index.m3u8")"
 (( window <= HLS_LIST_SIZE )) || die "playlist window exceeds HLS_LIST_SIZE ($window)"
 log "run 2 OK (sequence continued $seq_after_1 -> $seq_after_2, window $window, discontinuity marked)"
 
-log "run 3: unreachable source must fail"
+log "run 3: continuous mode (MAX_RUN_SECONDS=0) advances the live playlist"
+out_live="$WORK/out-live"
+export OUTPUT_DIR="$out_live"
+MAX_RUN_SECONDS=0 bash "$ROOT/scripts/run_channel.sh" > "$WORK/continuous.log" 2>&1 &
+LIVE_PID=$!
+live_playlist="$out_live/index.m3u8"
+for _ in $(seq 1 100); do
+  [[ -f "$live_playlist" ]] && (( $(grep -c '^#EXTINF:' "$live_playlist" || true) >= HLS_LIST_SIZE )) && break
+  sleep 0.2
+done
+[[ -f "$live_playlist" ]] || { cat "$WORK/continuous.log" >&2; die "continuous run produced no playlist"; }
+seq_live_start="$(hls_last_sequence "$live_playlist")"
+first_window_seg="$(hls_referenced_segments "$live_playlist" | head -n 1)"
+for _ in $(seq 1 150); do
+  seq_live_now="$(hls_last_sequence "$live_playlist")"
+  (( seq_live_now >= seq_live_start + HLS_LIST_SIZE )) && break
+  kill -0 "$LIVE_PID" 2>/dev/null || { cat "$WORK/continuous.log" >&2; die "continuous run exited before the window advanced"; }
+  sleep 0.2
+done
+seq_live_end="$(hls_last_sequence "$live_playlist")"
+(( seq_live_end >= seq_live_start + HLS_LIST_SIZE )) \
+  || { cat "$WORK/continuous.log" >&2; die "live playlist window did not advance ($seq_live_start -> $seq_live_end)"; }
+last_window_seg="$(hls_referenced_segments "$live_playlist" | head -n 1)"
+[[ "$last_window_seg" != "$first_window_seg" ]] || die "playlist window did not slide"
+bash "$ROOT/scripts/validate_hls.sh" "$out_live"
+grep -q '^#EXT-X-ENDLIST' "$live_playlist" && die "continuous playlist must not contain ENDLIST"
+kill -TERM "$LIVE_PID"
+set +e
+wait "$LIVE_PID"
+live_rc=$?
+set -e
+LIVE_PID=""
+(( live_rc == 0 )) || { cat "$WORK/continuous.log" >&2; die "continuous supervisor did not exit cleanly on SIGTERM (rc=$live_rc)"; }
+bash "$ROOT/scripts/validate_hls.sh" "$out_live"
+log "run 3 OK (continuously advanced $seq_live_start -> $seq_live_end, window $first_window_seg -> $last_window_seg)"
+
+log "run 4: unreachable source must fail"
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true
 SERVER_PID=""
 if MAX_RUN_SECONDS=3 bash "$ROOT/scripts/run_channel.sh" >/dev/null 2>&1; then
   die "run against unreachable source unexpectedly succeeded"
 fi
-log "run 3 OK (unreachable source reported as failure)"
+log "run 4 OK (unreachable source reported as failure)"
 
 printf 'integration HLS test passed\n'

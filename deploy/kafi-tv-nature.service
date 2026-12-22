@@ -1,0 +1,27 @@
+# systemd unit for the CONTINUOUS live KaFi TV NATURE channel.
+# Runs on a persistent host (VM, bare metal, container host, Raspberry Pi...).
+# Copy to /etc/systemd/system/kafi-tv-nature.service and adjust paths/user.
+# MAX_RUN_SECONDS must be 0 in the environment file for continuous mode.
+# The playlist is updated in place atomically by ffmpeg (temp_file flag), so
+# the web server can serve OUTPUT_DIR directly without a publish step.
+
+[Unit]
+Description=KaFi TV NATURE continuous branded HLS
+Documentation=file:///opt/kafi-tv-nature/docs/deployment.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kafitv
+Group=kafitv
+WorkingDirectory=/opt/kafi-tv-nature
+EnvironmentFile=/etc/kafi-tv-nature/channel.env
+ExecStart=/usr/bin/bash /opt/kafi-tv-nature/scripts/run_channel.sh
+Restart=always
+RestartSec=10
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

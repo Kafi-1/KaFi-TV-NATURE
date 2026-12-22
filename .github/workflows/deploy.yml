@@ -1,23 +1,27 @@
-name: Deploy HLS Artifact
+name: Deploy HLS Snapshot Preview (not live)
 
-# Deployment interface: publishes the hls-output artifact produced by a
-# previous "HLS Run (bounded)" workflow run.
-#   - github-pages (default): stages CNAME + /nature/ HLS files and deploys
-#     through GitHub Pages Actions (DNS: cnd -> kafi-1.github.io).
-#   - rsync-ssh: uploads segments first, then atomically replaces the playlist
-#     on your own server.
-# Nothing is published unless it passes scripts/validate_hls.sh.
+# Static SNAPSHOT preview of an hls-output artifact produced by the bounded
+# "HLS Test Run" workflow. This is NOT the continuous live channel: a Pages
+# deploy replaces the whole site once and never updates the playlist again.
+# The production live channel must be served by a persistent host running
+# scripts/run_channel.sh with MAX_RUN_SECONDS=0 (see docs/deployment.md).
+#
+#   - github-pages (default): stages CNAME + /preview/ HLS files and deploys
+#     through GitHub Pages Actions. The production path /nature/ is never
+#     written by this workflow so a stale snapshot is not served as live.
+#   - rsync-ssh: uploads a snapshot (segments first, playlist last via atomic
+#     rename) to a host you control. Do not point it at the live web root.
 
 on:
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'Run ID of an "HLS Run (bounded)" workflow that uploaded the hls-output artifact'
+        description: 'Run ID of an "HLS Test Run (bounded - not live)" workflow that uploaded the hls-output artifact'
         required: true
         default: ''
         type: string
       method:
-        description: 'Publishing target'
+        description: 'Snapshot preview target (not the live channel)'
         required: true
         default: 'github-pages'
         type: choice
@@ -30,12 +34,12 @@ permissions:
   actions: read
 
 concurrency:
-  group: deploy-hls-${{ inputs.method }}
+  group: deploy-hls-preview-${{ inputs.method }}
   cancel-in-progress: false
 
 jobs:
   github-pages:
-    name: Publish to GitHub Pages
+    name: Publish snapshot preview to GitHub Pages
     if: ${{ inputs.method == 'github-pages' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -69,11 +73,11 @@ jobs:
           mkdir -p out/nature
           gh run download "$RUN_ID" -n hls-output -D out/nature
 
-      - name: Validate and stage Pages site
+      - name: Validate and stage Pages preview site
         env:
           CONFIG_FILE: none
           PAGES_CUSTOM_DOMAIN: ${{ vars.PAGES_CUSTOM_DOMAIN || 'cnd.kafi-tv.xyz.ci' }}
-          PAGES_SUBDIR: nature
+          PAGES_SUBDIR: preview
         run: |
           set -euo pipefail
           bash scripts/validate_hls.sh out/nature
@@ -100,16 +104,17 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           {
-            echo "### GitHub Pages deploy result: ${{ job.status }}"
+            echo "### GitHub Pages snapshot preview result: ${{ job.status }}"
             echo ""
             echo "- Source artifact run ID: \`${RUN_ID}\`"
-            echo "- Site root: \`_site\` (CNAME + .nojekyll + /nature/)"
-            echo "- Playlist URL: https://${{ vars.PAGES_CUSTOM_DOMAIN || 'cnd.kafi-tv.xyz.ci' }}/nature/index.m3u8"
-            echo "- Custom domain and HTTPS must be enabled once in Settings → Pages."
+            echo "- Site root: \`_site\` (CNAME + .nojekyll + /preview/)"
+            echo "- Preview playlist: https://${{ vars.PAGES_CUSTOM_DOMAIN || 'cnd.kafi-tv.xyz.ci' }}/preview/index.m3u8"
+            echo "- This is a STATIC SNAPSHOT, not the live channel. The production URL /nature/index.m3u8 is not written by this workflow."
+            echo "- Continuous live output needs a persistent host running \`scripts/run_channel.sh\` with \`MAX_RUN_SECONDS=0\` (docs/deployment.md)."
           } >> "$GITHUB_STEP_SUMMARY"
 
   rsync-ssh:
-    name: Publish via rsync over SSH
+    name: Publish snapshot preview via rsync over SSH
     if: ${{ inputs.method == 'rsync-ssh' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -146,7 +151,7 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
 
-      - name: Publish HLS
+      - name: Publish snapshot
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
@@ -174,8 +179,9 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           {
-            echo "### rsync-ssh deploy result: ${{ job.status }}"
+            echo "### rsync-ssh snapshot preview result: ${{ job.status }}"
             echo ""
             echo "- Source artifact run ID: \`${RUN_ID}\`"
-            echo "- Playlist is replaced atomically after uploading segments."
+            echo "- Snapshot playlist replaced atomically after uploading segments."
+            echo "- This is a STATIC SNAPSHOT, not a live channel; do not target the live web root."
           } >> "$GITHUB_STEP_SUMMARY"

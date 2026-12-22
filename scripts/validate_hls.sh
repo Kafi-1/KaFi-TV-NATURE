@@ -14,15 +14,21 @@ dir="${1:-${OUTPUT_DIR:-}}"
 playlist="$dir/$PLAYLIST_NAME"
 [[ -f "$playlist" && -s "$playlist" ]] || die "playlist missing or empty: $playlist"
 
-first_line="$(head -n 1 "$playlist" | tr -d '\r')"
+# During a live run the writer atomically replaces the playlist; read one
+# snapshot copy so every check sees the same generation of the file.
+view="$(mktemp "${TMPDIR:-/tmp}/kafi-validate.XXXXXX")"
+trap 'rm -f -- "$view"' EXIT
+cp -- "$playlist" "$view" || die "failed to read playlist: $playlist"
+
+first_line="$(head -n 1 "$view" | tr -d '\r')"
 [[ "$first_line" == "#EXTM3U" ]] || die "playlist does not start with #EXTM3U"
 
-grep -q '^#EXT-X-TARGETDURATION:' "$playlist" || die "missing #EXT-X-TARGETDURATION"
-grep -q '^#EXT-X-MEDIA-SEQUENCE:' "$playlist" || die "missing #EXT-X-MEDIA-SEQUENCE"
+grep -q '^#EXT-X-TARGETDURATION:' "$view" || die "missing #EXT-X-TARGETDURATION"
+grep -q '^#EXT-X-MEDIA-SEQUENCE:' "$view" || die "missing #EXT-X-MEDIA-SEQUENCE"
 
-media_seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9][0-9]*\).*/\1/p' "$playlist" | head -n 1)"
-extinf_count="$(grep -c '^#EXTINF:' "$playlist" || true)"
-uri_count="$(grep -v '^#' "$playlist" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
+media_seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9][0-9]*\).*/\1/p' "$view" | head -n 1)"
+extinf_count="$(grep -c '^#EXTINF:' "$view" || true)"
+uri_count="$(grep -v '^#' "$view" | sed '/^[[:space:]]*$/d' | wc -l | tr -d ' ')"
 (( extinf_count > 0 )) || die "playlist has no segments"
 (( extinf_count == uri_count )) || die "EXTINF count ($extinf_count) does not match segment URI count ($uri_count)"
 
@@ -40,7 +46,7 @@ while IFS= read -r uri; do
     [[ "$uri" == "$expected" ]] || die "sequence gap: expected $expected at position $index, found $uri"
   fi
   index=$((index + 1))
-done < <(grep -v '^#' "$playlist" || true)
+done < <(grep -v '^#' "$view" || true)
 
 printf 'valid HLS: %s (%s segments, media sequence %s..%s)\n' \
   "$playlist" "$extinf_count" "$media_seq" "$((media_seq + extinf_count - 1))"

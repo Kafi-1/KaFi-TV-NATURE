@@ -95,7 +95,7 @@ apply_defaults() {
   : "${PUBLIC_URL:=}"
   : "${DRY_RUN:=0}"
   : "${PAGES_CUSTOM_DOMAIN:=cnd.kafi-tv.xyz.ci}"
-  : "${PAGES_SUBDIR:=nature}"
+  : "${PAGES_SUBDIR:=preview}"
   : "${PAGES_SITE_DIR:=_site}"
   export OUTPUT_DIR LOGO_PATH SOURCE_URL SEGMENT_DURATION HLS_LIST_SIZE
   export VIDEO_CRF VIDEO_PRESET AUDIO_MODE OVERLAY_WIDTH OVERLAY_MARGIN
@@ -147,19 +147,27 @@ playlist_path() {
 # Last HLS media sequence number present in a playlist. Prints -1 when the
 # playlist does not exist or has no segments.
 hls_last_sequence() {
-  local playlist="$1" seq count
+  local playlist="$1" result
   if [[ ! -f "$playlist" ]]; then
     printf '%s' -1
     return 0
   fi
-  seq="$(sed -n 's/^#EXT-X-MEDIA-SEQUENCE:\([0-9][0-9]*\).*/\1/p' "$playlist" | head -n 1)"
-  count="$(grep -c '^#EXTINF:' "$playlist" || true)"
-  [[ -n "$seq" ]] || seq=0
-  if (( count == 0 )); then
-    printf '%s' $((seq - 1))
-  else
-    printf '%s' $((seq + count - 1))
-  fi
+  # Single pass over one open file so a concurrent atomic playlist replace
+  # cannot mix two generations (media sequence from one, EXTINF count from another).
+  result="$(awk '
+    /^#EXT-X-MEDIA-SEQUENCE:/ {
+      seq = $0
+      sub(/^#EXT-X-MEDIA-SEQUENCE:[ \t]*/, "", seq)
+      sub(/[^0-9].*$/, "", seq)
+      if (seq == "") seq = 0
+    }
+    /^#EXTINF:/ { count++ }
+    END {
+      if (seq == "") seq = 0
+      print seq + count - 1
+    }
+  ' "$playlist" 2>/dev/null || true)"
+  printf '%s' "${result:--1}"
 }
 
 # Current EXT-X-MEDIA-SEQUENCE (0 when absent). With -hls_flags append_list,

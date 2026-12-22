@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Stages a validated HLS directory as a static GitHub Pages site:
+# Stages a validated HLS directory as a static GitHub Pages SNAPSHOT PREVIEW
+# (not a live channel — Pages cannot update a playlist continuously):
 #   <site_dir>/CNAME                     custom domain
 #   <site_dir>/.nojekyll                 skip Jekyll processing
-#   <site_dir>/<PAGES_SUBDIR>/index.m3u8 playlist
+#   <site_dir>/<PAGES_SUBDIR>/index.m3u8 playlist (default PAGES_SUBDIR=preview)
 #   <site_dir>/<PAGES_SUBDIR>/seg_*.ts   only segments referenced by the playlist
+# The production live path is served by a persistent host, not Pages.
 # Usage: scripts/stage_pages.sh <hls_dir> [site_dir]
 # shellcheck shell=bash
 set -euo pipefail
@@ -12,6 +14,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
 
 load_config
+[[ "$PAGES_SUBDIR" != "nature" ]] || die "PAGES_SUBDIR=nature is reserved for the production live host; use the preview subdir for Pages"
 
 hls_dir="${1:-$OUTPUT_DIR}"
 site_dir="${2:-$PAGES_SITE_DIR}"

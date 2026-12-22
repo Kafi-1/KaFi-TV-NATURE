@@ -31,7 +31,21 @@ shutdown() {
     kill -TERM "$child_pid" 2>/dev/null || true
     wait "$child_pid" 2>/dev/null || true
   fi
-  exit 0
+  child_pid=""
+  local rc=0
+  if [[ -f "$playlist" ]]; then
+    bash "$REPO_ROOT/scripts/cleanup.sh" "$OUTPUT_DIR" "$STALE_SEGMENT_AGE" >/dev/null 2>&1 || true
+    if bash "$REPO_ROOT/scripts/validate_hls.sh" "$OUTPUT_DIR"; then
+      log "playlist valid after shutdown"
+    else
+      log "ERROR: playlist failed validation after shutdown"
+      rc=1
+    fi
+  else
+    log "ERROR: no playlist present at shutdown"
+    rc=1
+  fi
+  exit "$rc"
 }
 trap shutdown INT TERM
 
@@ -39,7 +53,11 @@ started_at="$(date +%s)"
 attempt=0
 successful_runs=0
 
-log "supervisor started (output=$OUTPUT_DIR, bounded=$([[ "$MAX_RUN_SECONDS" -gt 0 ]] && echo "${MAX_RUN_SECONDS}s" || echo no))"
+if (( MAX_RUN_SECONDS > 0 )); then
+  log "supervisor started (mode=bounded duration=${MAX_RUN_SECONDS}s output=$OUTPUT_DIR)"
+else
+  log "supervisor started (mode=continuous output=$OUTPUT_DIR; runs until SIGINT/SIGTERM)"
+fi
 
 while true; do
   now="$(date +%s)"
@@ -70,7 +88,7 @@ while true; do
   filter="[1:v]scale=${OVERLAY_WIDTH}:-1[logo];[0:v][logo]overlay=x=main_w-overlay_w-${OVERLAY_MARGIN}:y=${OVERLAY_MARGIN}:eof_action=repeat:format=auto[v]"
   cmd=(
     ffmpeg -hide_banner -nostdin -loglevel warning -y
-    -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -rw_timeout 20000000
+    -reconnect 1 -reconnect_streamed 1 -reconnect_on_network_error 1 -reconnect_delay_max 5 -rw_timeout 20000000
     -i "$SOURCE_URL"
     -loop 1 -framerate 1 -i "$LOGO_PATH"
     -filter_complex "$filter"

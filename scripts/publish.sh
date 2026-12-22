@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deployment interface for a finished HLS directory.
+# Snapshot deployment interface for a finished HLS directory. This publishes
+# one static snapshot, not a continuous live channel (the live channel is
+# served directly by a persistent host running scripts/run_channel.sh).
 #
 # Default provider is rsync-over-SSH to any host you control (the provider is
 # replaceable; nothing here assumes a specific VPS or CDN). Segments are

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Branding test: brands a synthetic clip generated locally (no external source),
-# then checks that the watermark is actually visible, the aspect ratio is
-# unchanged and audio was preserved. Safe to run in CI and offline.
+# SYNTHETIC branding test (never the production channel): brands a synthetic
+# clip generated locally (no external source), then checks that the watermark
+# is actually visible, the aspect ratio is unchanged and audio was preserved.
+# Safe to run in CI and offline; written to a temp dir, never to OUTPUT_DIR.
 # Usage: scripts/brand_test.sh [work_dir]
 # shellcheck shell=bash
 set -euo pipefail
@@ -21,6 +22,12 @@ load_config
 validate_config_common
 need_cmd ffmpeg
 need_cmd ffprobe
+
+work_abs="$(cd "$work" && pwd)"
+case "$work_abs" in
+  "$OUTPUT_DIR"|"$OUTPUT_DIR"/*) die "brand_test work dir must not be OUTPUT_DIR ($OUTPUT_DIR)" ;;
+esac
+log "SYNTHETIC branding test (not the production channel), work dir: $work_abs"
 
 source_clip="$work/source.mp4"
 branded_clip="$work/branded.mp4"

@@ -6,123 +6,198 @@
 https://cnd.kafi-tv.xyz.ci/nature/index.m3u8
 ```
 
-Output is published to **GitHub Pages** for the repo
-`Kafi-1/KaFi-TV-NATURE` (default branch `main`). The rsync-over-SSH route
-remains available as an alternative provider.
+This URL is the **continuous live channel**. Serving it requires a persistent
+compute host that runs the branding pipeline non-stop and an HTTPS web server
+that serves its output directory.
 
-### DNS status (checked 2026-12-22)
+GitHub Pages is static snapshot hosting and **cannot** serve a continuously
+updated live playlist. The GitHub Pages path in this repo is a snapshot
+**preview** under `/preview/` only, and `stage_pages.sh` refuses to stage into
+the production `/nature/` path.
 
-- `cnd.kafi-tv.xyz.ci` has a `CNAME` record → `kafi-1.github.io.` (TTL 600).
-- No CAA record restricts certificate issuance.
-- HTTP currently returns GitHub Pages 404 and HTTPS presents a certificate
-  without `cnd.kafi-tv.xyz.ci` because the repository Pages site has not been
-  enabled/configured yet (`has_pages: false`). DNS itself is done.
+## Production architecture
 
-## One-time GitHub Pages setup (repository admin, once)
-
-GitHub Pages must be switched to Actions-based deployment with the custom
-domain. Either use the web UI or the API:
-
-**Web UI:** Repository → Settings → Pages → Build and deployment →
-
-1. Source: **GitHub Actions**
-2. Custom domain: `cnd.kafi-tv.xyz.ci` → **Save**
-3. Wait for the DNS check to pass, then enable **Enforce HTTPS**
-   (the certificate is provisioned automatically after the domain is set;
-   it can take a few minutes and occasionally longer).
-
-**Or with `gh` CLI:**
-
-```bash
-# First time (Pages not enabled yet):
-gh api -X POST repos/Kafi-1/KaFi-TV-NATURE/pages \
-  -f build_type=workflow -f cname=cnd.kafi-tv.xyz.ci
-# If Pages already exists, update it instead:
-gh api -X PUT repos/Kafi-1/KaFi-TV-NATURE/pages \
-  -f build_type=workflow -f cname=cnd.kafi-tv.xyz.ci
+```
+authorized live source (HLS)
+        │  ffmpeg (continuous, reconnect on glitches, rw_timeout)
+        ▼
+[KaFi TV NATURE watermark overlay]  libx264 + original audio
+        │  HLS muxer, temp_file atomic writes, sliding window
+        ▼
+OUTPUT_DIR on the persistent host (e.g. /srv/www/cnd/nature)
+   index.m3u8 + seg_NNNNNN.ts   (playlist updated every SEGMENT_DURATION)
+        │  served directly by nginx/Caddy over HTTPS (no copy step)
+        ▼
+https://cnd.kafi-tv.xyz.ci/nature/index.m3u8
 ```
 
-If GitHub shows a domain-verification challenge, add the TXT record it
-displays (host is on `cnd.kafi-tv.xyz.ci`) in the DNS panel for
-`kafi-tv.xyz.ci`. The CNAME record shown above is already correct.
+- One process writes; the web server reads the same directory. `temp_file`
+  makes ffmpeg write each segment and the playlist under a temp name and
+  rename them when complete, so readers never see a partial file.
+- Playlist caching must be disabled; segments may be cached.
+- CORS `Access-Control-Allow-Origin: *` is required for browser web players.
 
-The `Deploy HLS Artifact` workflow calls `actions/configure-pages@v5` with
-`enablement: true`, which can enable the Actions Pages source on its first
-run, but it does **not** set the custom domain — do the setup above once.
+## Persistent host requirements
 
-## Repository configuration
+Any always-on host you control works (cloud VM, dedicated server, container
+host, Raspberry Pi/home server with a public route). No specific VPS provider,
+CDN or Cloudflare dependency is assumed.
+
+- `bash` 4+, `ffmpeg`/`ffprobe` with `libx264` and the `hls` muxer, optional
+  `node` 18+ only if regenerating watermark assets
+- a process supervisor (systemd unit template in `deploy/kafi-tv-nature.service`)
+- an HTTPS static web server (nginx example in `deploy/nginx-nature.conf`)
+- a TLS certificate for `cnd.kafi-tv.xyz.ci` (e.g. Let's Encrypt/certbot, or
+  your own reverse proxy/TLS terminator)
+- DNS control: `cnd.kafi-tv.xyz.ci` must point at this host (A/AAAA or CNAME)
+  instead of `kafi-1.github.io`
+- an authorized `SOURCE_URL` (see [limitations.md](limitations.md))
+
+### Step-by-step
+
+```bash
+# 1. On the persistent host
+sudo useradd --system --create-home --shell /usr/sbin/nologin kafitv
+sudo mkdir -p /opt/kafi-tv-nature /etc/kafi-tv-nature /srv/www/cnd/nature
+sudo chown -R kafitv:kafitv /srv/www/cnd/nature
+git clone https://github.com/Kafi-1/KaFi-TV-NATURE.git /opt/kafi-tv-nature
+
+# 2. Configure (never commit channel.env)
+sudo -u kafitv cp /opt/kafi-tv-nature/config/channel.env.example \
+  /etc/kafi-tv-nature/channel.env
+# edit /etc/kafi-tv-nature/channel.env:
+#   SOURCE_URL=<authorized source>
+#   OUTPUT_DIR=/srv/www/cnd/nature
+#   MAX_RUN_SECONDS=0            # continuous live mode
+#   PUBLIC_URL=https://cnd.kafi-tv.xyz.ci/nature/index.m3u8
+sudo chmod 600 /etc/kafi-tv-nature/channel.env
+
+# 3. Verify the host is ready
+sudo -u kafitv env CONFIG_FILE=/etc/kafi-tv-nature/channel.env \
+  bash /opt/kafi-tv-nature/scripts/check_env.sh
+
+# 4. Install the service (template in deploy/kafi-tv-nature.service)
+sudo cp /opt/kafi-tv-nature/deploy/kafi-tv-nature.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now kafi-tv-nature
+journalctl -u kafi-tv-nature -f
+
+# 5. Web server + TLS (template in deploy/nginx-nature.conf)
+sudo cp /opt/kafi-tv-nature/deploy/nginx-nature.conf /etc/nginx/conf.d/nature.conf
+# adjust certificate paths / server_name, then:
+sudo nginx -t && sudo systemctl reload nginx
+# request/renew TLS with your tool of choice (e.g. certbot --nginx)
+
+# 6. Point DNS at this host: replace the CNAME to kafi-1.github.io with an
+#    A/AAAA record (or a CNAME) for cnd.kafi-tv.xyz.ci, then wait for TTL.
+```
+
+### Acceptance verification
+
+Run these against the public URL after DNS/TLS are live:
+
+```bash
+# Playlist must advance on every reload (MEDIA-SEQUENCE increases).
+for i in 1 2 3 4 5; do
+  curl -fsS https://cnd.kafi-tv.xyz.ci/nature/index.m3u8 \
+    | sed -n 's/^#EXT-X-MEDIA-SEQUENCE:/media-sequence=/p'
+  sleep 4
+done
+
+# Every referenced segment must be downloadable as MPEG-TS with CORS.
+curl -fsS https://cnd.kafi-tv.xyz.ci/nature/index.m3u8 -o /tmp/live.m3u8
+seg=$(grep -v '^#' /tmp/live.m3u8 | head -n1)
+curl -sI "https://cnd.kafi-tv.xyz.ci/nature/$seg" | grep -iE 'HTTP/|content-type|access-control'
+
+# The playlist must stay live (no ENDLIST) and validate locally.
+grep -q '^#EXT-X-ENDLIST' /tmp/live.m3u8 && echo "ERROR: ENDLIST present" || echo "live playlist OK"
+```
+
+Acceptance criteria for the channel:
+
+- `MEDIA-SEQUENCE` increases and new segment filenames appear while running
+- playback continues past the initial `HLS_LIST_SIZE` window
+- the KaFi TV NATURE watermark is visible in the top-right of frames
+  (`bash scripts/brand_test.sh` proves overlay visibility on a synthetic clip;
+  inspect a live segment with `ffplay`/`ffmpeg -i <segment>` to confirm)
+- killing/restarting the source (or the service) reconnects and the playlist
+  continues with a sequence number after the previous last and an
+  `#EXT-X-DISCONTINUITY` mark
+- `systemctl status kafi-tv-nature` stays active; `journalctl` shows
+  reconnects/backoff rather than a permanent exit
+
+## Repository configuration (GitHub secrets/variables)
+
+These are used by the CI/test/preview workflows, not by the live host (the
+host reads `/etc/kafi-tv-nature/channel.env`).
 
 Settings → Secrets and variables → Actions:
 
 | Name | Type | Required | Purpose |
 | --- | --- | --- | --- |
-| `SOURCE_URL` | Secret | yes (for `HLS Run`) | Authorized HLS source URL. Never hardcoded or echoed. |
-| `PAGES_CUSTOM_DOMAIN` | Variable | no | Defaults to `cnd.kafi-tv.xyz.ci`; written into the staged `CNAME` |
-| `DEPLOY_HOST` | Secret | rsync-ssh only | SSH host of your own static origin |
-| `DEPLOY_USER` | Secret | rsync-ssh only | SSH user allowed to write `DEPLOY_PATH` |
-| `DEPLOY_PATH` | Secret | rsync-ssh only | Absolute remote directory for `index.m3u8` + segments |
-| `DEPLOY_SSH_KEY` | Secret | rsync-ssh only | Private key for `DEPLOY_USER` |
+| `SOURCE_URL` | Secret | yes (for HLS Test Run) | Authorized HLS source URL used by the bounded test run. Never hardcoded or echoed. |
+| `PAGES_CUSTOM_DOMAIN` | Variable | no | Defaults to `cnd.kafi-tv.xyz.ci`; written into the staged preview `CNAME` |
+| `DEPLOY_HOST` | Secret | rsync preview only | SSH host for snapshot previews |
+| `DEPLOY_USER` | Secret | rsync preview only | SSH user allowed to write `DEPLOY_PATH` |
+| `DEPLOY_PATH` | Secret | rsync preview only | Absolute remote directory for a snapshot preview |
+| `DEPLOY_SSH_KEY` | Secret | rsync preview only | Private key for `DEPLOY_USER` |
 | `DEPLOY_PORT` | Variable | no (default 22) | SSH port |
-| `PUBLIC_URL` | Variable | no | Playlist URL verified after rsync publish |
+| `PUBLIC_URL` | Variable | no | Playlist URL verified after an rsync snapshot preview |
 
 Never commit credentials or `config/channel.env` (gitignored).
 
-## Workflows
+## GitHub Actions workflows (tests and previews only)
 
 ### 1. `CI` (`.github/workflows/ci.yml`)
 
 Runs on push/PR/manual. Installs ffmpeg, checks environment, verifies
-watermark assets, runs unit tests, synthetic branding test and the local HLS
-integration test. No secrets and no external streams.
+watermark assets, runs unit tests, the synthetic branding test and the local
+HLS integration test (including continuous-mode playlist advancement and
+restart continuity). No secrets and no external streams.
 
-### 2. `HLS Run (bounded)` (`.github/workflows/hls-run.yml`)
+### 2. `HLS Test Run (bounded - not live)` (`.github/workflows/hls-run.yml`)
 
-Manual dispatch. Inputs: `duration_minutes` (1–60, default 5) and `deploy`
-(boolean, default false; rsync-ssh only). It runs
-`scripts/run_channel.sh` for `duration_minutes * 60` seconds, validates the
-HLS output, and uploads the `hls-output` artifact (retained 3 days). This is
-a bounded batch run, not 24/7 streaming.
+Manual dispatch. Input: `duration_minutes` (1–60, default 5). Runs
+`scripts/run_channel.sh` for that bounded duration, validates the HLS output,
+and uploads the `hls-output` artifact (retained 3 days). This is a **static
+snapshot test**, not a live channel; it cannot be made continuous on Actions
+(see [actions-live-feasibility.md](actions-live-feasibility.md)).
 
-### 3. `Deploy HLS Artifact` (`.github/workflows/deploy.yml`)
+### 3. `Deploy HLS Snapshot Preview (not live)` (`.github/workflows/deploy.yml`)
 
-Manual dispatch. Inputs: `run_id` (required) and `method`
-(`github-pages` default, or `rsync-ssh`). It downloads that run's
-`hls-output` artifact, validates it, and publishes it.
+Manual dispatch. Inputs: `run_id` (required) and `method` (`github-pages`
+default, or `rsync-ssh`). Downloads that run's `hls-output` artifact, validates
+it, and publishes a **snapshot preview**:
 
-For `github-pages` it runs `scripts/stage_pages.sh`, which builds:
+- `github-pages` stages `CNAME`, `.nojekyll` and `/preview/index.m3u8` +
+  referenced segments (`PAGES_SUBDIR=preview`). The production `/nature/` path
+  is never written by Pages.
+- `rsync-ssh` uploads a snapshot via `scripts/publish.sh`. Do not point it at
+  the live web root.
 
-```
-_site/CNAME                      -> cnd.kafi-tv.xyz.ci
-_site/.nojekyll
-_site/nature/index.m3u8          -> https://cnd.kafi-tv.xyz.ci/nature/index.m3u8
-_site/nature/seg_*.ts            (only segments referenced by the playlist)
-```
-
-Then `actions/configure-pages`, `actions/upload-pages-artifact` and
-`actions/deploy-pages` publish it. Nothing is uploaded unless
-`scripts/validate_hls.sh` passes first.
+A Pages preview is reachable at
+`https://cnd.kafi-tv.xyz.ci/preview/index.m3u8` (while DNS still points to
+GitHub Pages) and is a frozen snapshot: it will not advance. It exists only to
+inspect the pipeline output without a host; it is not the channel.
 
 ### 4. `Error Report` (`.github/workflows/error-report.yml`)
 
-Triggered by `workflow_run: completed` for CI, HLS Run and Deploy. On
-`failure` or `timed_out`, opens a GitHub issue (or comments on the existing
-open issue) with a link to the failed run. No logs or secrets included; it
-cannot trigger itself.
+Triggered by `workflow_run: completed` for CI, HLS Test Run and Deploy
+Snapshot Preview. On `failure` or `timed_out`, opens/updates a GitHub issue
+with a link to the failed run. No logs or secrets included.
 
-## Publishing the target URL: step by step
+## GitHub Pages setup (preview only; optional)
 
-1. Complete the one-time Pages setup above.
-2. Run **HLS Run (bounded)** (start with 1–5 minutes).
-3. Copy the run ID from its URL and run **Deploy HLS Artifact** with
-   `method: github-pages` and that `run_id`.
-4. Verify:
+The DNS CNAME `cnd.kafi-tv.xyz.ci → kafi-1.github.io` currently points at
+GitHub Pages. Pages is enabled with Actions source, custom domain and HTTPS
+(`https://cnd.kafi-tv.xyz.ci/preview/index.m3u8`). When the live host is
+ready, replace that DNS record with the host's address; the Pages preview
+remains optional and out of the production path.
 
-```bash
-curl -fsS https://cnd.kafi-tv.xyz.ci/nature/index.m3u8 | head -n 5
-# #EXTM3U ... should now return a valid playlist served over HTTPS
-```
+Pages soft limits: 1 GB published site, 100 GB/month bandwidth, ~10 builds per
+hour. Pages deploys replace the previous snapshot atomically.
 
-Local staging check (no GitHub needed):
+Local staging check:
 
 ```bash
 export CONFIG_FILE=none
@@ -131,93 +206,33 @@ bash scripts/stage_pages.sh out/nature _site
 find _site -maxdepth 2 -type f | head
 ```
 
-## GitHub Pages limits you should know
+## Alternative: snapshot publish via rsync over SSH
 
-- Pages is **static hosting**. `Deploy HLS Artifact` publishes a snapshot of
-  the artifact (playlist + its current window segments). Old snapshots are
-  replaced; old files disappear on the next deploy. Pages does not support
-  continuous in-place playlist updates.
-- Soft limits: 1 GB published site, 100 GB/month bandwidth, ~10 builds per
-  hour. Exceeding them may get the site throttled by GitHub. Segments are
-  small at default settings, but a 60-minute bounded run at CRF 18 can
-  produce a few hundred MB — use short runs for Pages testing and a real
-  static host for anything heavy/continuous.
-- Pages deployments are not a verified 24/7 streaming solution. For
-  continuous output run `scripts/run_channel.sh` on a persistent host you
-  control (see below) and serve its output directory directly or via
-  `scripts/publish.sh`.
-
-## Alternative: rsync over SSH (own host)
-
-`scripts/publish.sh` (`method: rsync-ssh` / `PUBLISH_METHOD=rsync`) pushes a
-finished HLS directory to any POSIX host you control:
-
-1. `mkdir -p` the remote directory (operator-provided absolute path).
-2. Upload `seg_*.ts` (new unique names; nothing references them yet).
-3. Upload `index.m3u8` as `index.m3u8.upload`, then atomically `mv` it over
-   `index.m3u8` on the remote host.
-4. Optionally verify `PUBLIC_URL` returns a playlist starting with `#EXTM3U`.
-
-Host requirements: HTTPS static origin serving `/nature/index.m3u8` and
-`/nature/seg_*.ts` with `Access-Control-Allow-Origin: *`, correct content
-types (`application/vnd.apple.mpegurl`, `video/mp2t`), no-cache for the
-playlist and long cache for segments, and same-filesystem rename support.
-
-Example nginx location:
-
-```nginx
-location = /nature/index.m3u8 {
-    root /srv/www/cnd;
-    add_header Cache-Control "no-cache";
-    add_header Access-Control-Allow-Origin "*";
-    types { application/vnd.apple.mpegurl m3u8; }
-}
-location ~ ^/nature/seg_[0-9]+\.ts$ {
-    root /srv/www/cnd;
-    add_header Cache-Control "public, max-age=86400, immutable";
-    add_header Access-Control-Allow-Origin "*";
-}
-```
-
-With that config set `DEPLOY_PATH=/srv/www/cnd/nature`.
-
-## Continuous operation (not on GitHub Actions)
-
-For uninterrupted output, run `scripts/run_channel.sh` on a persistent compute
-host you control (VM, server, container). With `MAX_RUN_SECONDS=0` the
-supervisor reconnects forever and validates on SIGTERM. Example systemd unit
-(adjust paths/user):
-
-```ini
-[Unit]
-Description=KaFi TV NATURE HLS branding
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-WorkingDirectory=/opt/kafi-tv-nature
-EnvironmentFile=/etc/kafi-tv-nature/channel.env
-ExecStart=/usr/bin/bash scripts/run_channel.sh
-Restart=always
-RestartSec=10
-KillSignal=SIGTERM
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Point the output directory at the web root if it is on the same filesystem,
-or publish periodically with `scripts/publish.sh` after
-`scripts/validate_hls.sh` succeeds.
+`scripts/publish.sh` pushes a finished HLS directory to any POSIX host:
+segments first (new unique names), then `index.m3u8` uploaded as
+`index.m3u8.upload` and atomically renamed. It is suitable for one-shot
+snapshots/previews. **It is not a continuous live publisher**: for the live
+channel, run `scripts/run_channel.sh` on the host that serves the files and
+point the web root at `OUTPUT_DIR` (the architecture above).
 
 ## Replacing the hosting provider
 
-Generated HLS is provider-neutral. Existing paths:
+Generation and validation are provider-neutral. The live contract is only:
 
-- `github-pages` via `scripts/stage_pages.sh` + `actions/deploy-pages`.
-- `rsync-ssh` via `scripts/publish.sh`.
+1. a persistent host runs `scripts/run_channel.sh` with `MAX_RUN_SECONDS=0`,
+2. `OUTPUT_DIR` is served at `/nature/` over HTTPS with no-cache playlists,
+   CORS and correct content types.
 
-To add another provider, add a staging/publish script that preserves the
-ordering guarantee (new segments first, playlist last, atomic where
-supported) and a job in `.github/workflows/deploy.yml`. Generation,
-validation, cleanup and tests do not change.
+Any web server, container platform, reverse proxy or object-storage sync that
+preserves atomic segment/playlist visibility satisfies this contract. The
+GitHub Pages snapshot preview and rsync snapshot interface remain available as
+separate, clearly-labeled preview paths.
+
+## Continuous operation on the host (systemd)
+
+`deploy/kafi-tv-nature.service` runs the supervisor with
+`MAX_RUN_SECONDS=0`, restarts on failure (`Restart=always`, `RestartSec=10`)
+and stops with SIGTERM (the supervisor then stops ffmpeg and validates the
+playlist). Use `journalctl -u kafi-tv-nature -f` for logs. A container
+restart policy is an equivalent supervisor; no systemd dependency is required
+in the pipeline itself.

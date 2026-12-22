@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Overlays the KaFi TV NATURE watermark on a single input (file or stream URL)
-# and writes a branded MP4. Used for the branding test and one-off clips.
+# and writes a branded MP4. ONE-OFF CLIP UTILITY (used by the synthetic
+# branding test); it is NOT the live channel. Continuous branded HLS is
+# produced by scripts/run_channel.sh (MAX_RUN_SECONDS=0).
 # Aspect ratio and audio are preserved; video is re-encoded with libx264.
 # Usage: scripts/brand_video.sh <input> <output.mp4> [max_seconds]
 # shellcheck shell=bash

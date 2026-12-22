@@ -7,7 +7,7 @@ name: Error Report
 
 on:
   workflow_run:
-    workflows: ['CI', 'HLS Run (bounded)', 'Deploy HLS Artifact']
+    workflows: ['CI', 'HLS Test Run (bounded - not live)', 'Deploy HLS Snapshot Preview (not live)']
     types: [completed]
 
 permissions:

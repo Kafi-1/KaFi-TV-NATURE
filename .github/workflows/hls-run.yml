@@ -1,34 +1,30 @@
-name: HLS Run (bounded)
+name: HLS Test Run (bounded - not live)
 
-# Manual, bounded HLS generation run. GitHub-hosted runners are not a
-# 24/7 streaming host: each run stops after duration_minutes (max 60) and
-# stays well inside the job timeout. For continuous output run
-# scripts/run_channel.sh on a persistent host (see docs/deployment.md).
+# Bounded TEST run. This is NOT the live channel and must not be used as one:
+# it stops after duration_minutes (max 60) and uploads a static snapshot
+# artifact. GitHub-hosted runners are ephemeral and cannot serve a continuous
+# live HLS playlist. For the continuous channel run scripts/run_channel.sh
+# with MAX_RUN_SECONDS=0 on a persistent host (see docs/deployment.md).
 
 on:
   workflow_dispatch:
     inputs:
       duration_minutes:
-        description: 'Bounded run length in minutes (integer 1-60)'
+        description: 'Bounded test run length in minutes (integer 1-60) — static test output, not a live channel'
         required: true
         default: '5'
         type: string
-      deploy:
-        description: 'Publish generated HLS via rsync-ssh after the run (needs deployment secrets). For GitHub Pages use the "Deploy HLS Artifact" workflow instead.'
-        required: true
-        default: false
-        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: hls-run
+  group: hls-test-run
   cancel-in-progress: false
 
 jobs:
   hls:
-    name: Generate branded HLS
+    name: Generate branded HLS (bounded test)
     runs-on: ubuntu-latest
     timeout-minutes: 75
     env:
@@ -74,66 +70,29 @@ jobs:
           node scripts/make_watermark.mjs --check
           bash scripts/check_env.sh
 
-      - name: Generate branded HLS (bounded run)
+      - name: Generate branded HLS (bounded test - static snapshot)
         run: bash scripts/run_channel.sh
 
       - name: Validate HLS output
         run: bash scripts/validate_hls.sh out/nature
 
-      - name: Upload HLS artifact
+      - name: Upload HLS test artifact
         uses: actions/upload-artifact@v4
         with:
           name: hls-output
           path: out/nature/
           retention-days: 3
 
-      - name: Prepare SSH key (deploy only)
-        if: ${{ inputs.deploy }}
-        env:
-          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$DEPLOY_SSH_KEY" ]]; then
-            echo "::error::DEPLOY_SSH_KEY secret is required when deploy is enabled"
-            exit 1
-          fi
-          install -m 700 -d "$HOME/.ssh"
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
-          chmod 600 "$HOME/.ssh/deploy_key"
-
-      - name: Publish output
-        if: ${{ inputs.deploy }}
-        env:
-          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
-          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
-          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
-        run: |
-          set -euo pipefail
-          export DEPLOY_IDENTITY_FILE="$HOME/.ssh/deploy_key"
-          export DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          if [[ -z "${DEPLOY_HOST:-}" || -z "${DEPLOY_USER:-}" || -z "${DEPLOY_PATH:-}" ]]; then
-            echo "::error::Deployment secrets DEPLOY_HOST, DEPLOY_USER and DEPLOY_PATH are required"
-            exit 1
-          fi
-          bash scripts/publish.sh out/nature
-
-      - name: Remove SSH key
-        if: always()
-        run: rm -f "$HOME/.ssh/deploy_key"
-
       - name: Job summary
         if: always()
         env:
           DURATION_MINUTES: ${{ inputs.duration_minutes }}
-          DEPLOY_REQUESTED: ${{ inputs.deploy }}
         run: |
           {
-            echo "### HLS run result: ${{ job.status }}"
+            echo "### HLS test run result: ${{ job.status }}"
             echo ""
-            echo "- Bounded run length: ${DURATION_MINUTES} minute(s)"
-            echo "- Deploy requested: ${DEPLOY_REQUESTED}"
-            echo "- Artifact: \`hls-output\` (retained 3 days)"
-            echo "- Note: this run stops at the configured duration; it is not continuous streaming."
+            echo "- Bounded test length: ${DURATION_MINUTES} minute(s)"
+            echo "- Artifact: \`hls-output\` (retained 3 days) — a STATIC snapshot"
+            echo "- This run is NOT a live channel and does not update after it ends."
+            echo "- Continuous live output requires a persistent host running \`scripts/run_channel.sh\` with \`MAX_RUN_SECONDS=0\` (see docs/deployment.md)."
           } >> "$GITHUB_STEP_SUMMARY"

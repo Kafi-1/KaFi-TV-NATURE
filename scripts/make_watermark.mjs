@@ -2,7 +2,7 @@
 // Generates assets/watermark.svg and assets/watermark.png from one vector definition.
 // Usage: node scripts/make_watermark.mjs [--check]
 //   --check  verify committed assets match the generator output (no writes)
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -144,7 +144,7 @@ function distToSegment(px, py, s) {
   return Math.hypot(px - cx, py - cy);
 }
 
-function renderPng({ width, height, strokes }) {
+function rasterize({ width, height, strokes }) {
   const alpha = new Float32Array(width * height);
   const SS = 4;
   for (const s of strokes) {
@@ -172,18 +172,25 @@ function renderPng({ width, height, strokes }) {
     }
   }
 
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      pixels[o] = 255;
+      pixels[o + 1] = 255;
+      pixels[o + 2] = 255;
+      pixels[o + 3] = Math.round(alpha[y * width + x] * 255);
+    }
+  }
+  return { width, height, pixels };
+}
+
+function encodePng({ width, height, pixels }) {
   const raw = Buffer.alloc(height * (1 + width * 4));
   for (let y = 0; y < height; y++) {
     const row = y * (1 + width * 4);
     raw[row] = 0; // filter: none
-    for (let x = 0; x < width; x++) {
-      const o = row + 1 + x * 4;
-      const a = Math.round(alpha[y * width + x] * 255);
-      raw[o] = 255;
-      raw[o + 1] = 255;
-      raw[o + 2] = 255;
-      raw[o + 3] = a;
-    }
+    pixels.copy(raw, row + 1, y * width * 4, (y + 1) * width * 4);
   }
 
   const crcTable = new Uint32Array(256);
@@ -225,9 +232,94 @@ function renderPng({ width, height, strokes }) {
   ]);
 }
 
+// Decodes our 8-bit RGBA, non-interlaced PNG back to pixels. The check compares
+// pixels rather than bytes so a different zlib build (Node version) cannot fail
+// an otherwise identical asset. Math functions can differ by one rounding step
+// between Node versions, so a 1/255 tolerance keeps the check stable.
+function pixelsClose(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (Math.abs(a[i] - b[i]) > 1) return false;
+  }
+  return true;
+}
+function decodePng(buf) {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buf.length < 8 || !buf.subarray(0, 8).equals(signature)) return null;
+  let off = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idat = [];
+  while (off + 8 <= buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString('ascii', off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === 'IDAT') {
+      idat.push(data);
+    } else if (type === 'IEND') {
+      break;
+    }
+    off += 12 + len;
+  }
+  if (bitDepth !== 8 || colorType !== 6 || interlace !== 0 || !width || !height) return null;
+
+  const raw = inflateSync(Buffer.concat(idat));
+  const bpp = 4;
+  const stride = width * bpp;
+  if (raw.length !== height * (stride + 1)) return null;
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const src = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    const dst = pixels.subarray(y * stride, (y + 1) * stride);
+    const prev = y ? pixels.subarray((y - 1) * stride, y * stride) : null;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? dst[i - bpp] : 0;
+      const b = prev ? prev[i] : 0;
+      const c = prev && i >= bpp ? prev[i - bpp] : 0;
+      let v = src[i];
+      switch (filter) {
+        case 0:
+          break;
+        case 1:
+          v = (v + a) & 0xff;
+          break;
+        case 2:
+          v = (v + b) & 0xff;
+          break;
+        case 3:
+          v = (v + ((a + b) >> 1)) & 0xff;
+          break;
+        case 4: {
+          const p = a + b - c;
+          const pa = Math.abs(p - a);
+          const pb = Math.abs(p - b);
+          const pc = Math.abs(p - c);
+          v = (v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff;
+          break;
+        }
+        default:
+          return null;
+      }
+      dst[i] = v;
+    }
+  }
+  return { width, height, pixels };
+}
+
 const layout = buildLayout();
+const raster = rasterize(layout);
 const svg = renderSvg(layout);
-const png = renderPng(layout);
+const png = encodePng(raster);
 const outputs = [
   [resolve(ASSETS, 'watermark.svg'), Buffer.from(svg, 'utf8')],
   [resolve(ASSETS, 'watermark.png'), png],
@@ -241,7 +333,20 @@ if (process.argv.includes('--check')) {
       ok = false;
       continue;
     }
-    if (!readFileSync(file).equals(expected)) {
+    const actual = readFileSync(file);
+    const isPng = file.endsWith('.png');
+    const matches = isPng
+      ? (() => {
+          const decoded = decodePng(actual);
+          return (
+            decoded !== null &&
+            decoded.width === raster.width &&
+            decoded.height === raster.height &&
+            pixelsClose(decoded.pixels, raster.pixels)
+          );
+        })()
+      : actual.equals(expected);
+    if (!matches) {
       console.error(`out of date: ${file} (run: node scripts/make_watermark.mjs)`);
       ok = false;
     }

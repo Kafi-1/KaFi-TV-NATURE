@@ -71,7 +71,7 @@ jobs:
             echo "::error::SOURCE_URL secret is not configured. Add an authorized HLS source as repository secret SOURCE_URL (see docs/deployment.md)."
             exit 1
           fi
-          bash scripts/make_watermark.mjs --check
+          node scripts/make_watermark.mjs --check
           bash scripts/check_env.sh
 
       - name: Generate branded HLS (bounded run)

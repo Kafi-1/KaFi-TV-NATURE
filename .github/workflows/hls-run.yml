@@ -1,0 +1,139 @@
+name: HLS Run (bounded)
+
+# Manual, bounded HLS generation run. GitHub-hosted runners are not a
+# 24/7 streaming host: each run stops after duration_minutes (max 60) and
+# stays well inside the job timeout. For continuous output run
+# scripts/run_channel.sh on a persistent host (see docs/deployment.md).
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: 'Bounded run length in minutes (integer 1-60)'
+        required: true
+        default: '5'
+        type: string
+      deploy:
+        description: 'Publish generated HLS after the run (needs deployment secrets)'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hls-run
+  cancel-in-progress: false
+
+jobs:
+  hls:
+    name: Generate branded HLS
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CONFIG_FILE: none
+      OUTPUT_DIR: out/nature
+      SOURCE_URL: ${{ secrets.SOURCE_URL }}
+      VIDEO_PRESET: veryfast
+      VIDEO_CRF: '18'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg and rsync
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg rsync
+          ffmpeg -version | head -n 1
+
+      - name: Validate inputs and configuration
+        env:
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+        run: |
+          set -euo pipefail
+          mins="$DURATION_MINUTES"
+          case "$mins" in
+            ''|*[!0-9]*) echo "::error::duration_minutes must be an integer between 1 and 60"; exit 1 ;;
+          esac
+          if (( mins < 1 || mins > 60 )); then
+            echo "::error::duration_minutes must be between 1 and 60 (got $mins)"
+            exit 1
+          fi
+          echo "MAX_RUN_SECONDS=$(( mins * 60 ))" >> "$GITHUB_ENV"
+          if [[ -z "${SOURCE_URL:-}" ]]; then
+            echo "::error::SOURCE_URL secret is not configured. Add an authorized HLS source as repository secret SOURCE_URL (see docs/deployment.md)."
+            exit 1
+          fi
+          bash scripts/make_watermark.mjs --check
+          bash scripts/check_env.sh
+
+      - name: Generate branded HLS (bounded run)
+        run: bash scripts/run_channel.sh
+
+      - name: Validate HLS output
+        run: bash scripts/validate_hls.sh out/nature
+
+      - name: Upload HLS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hls-output
+          path: out/nature/
+          retention-days: 3
+
+      - name: Prepare SSH key (deploy only)
+        if: ${{ inputs.deploy }}
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEPLOY_SSH_KEY" ]]; then
+            echo "::error::DEPLOY_SSH_KEY secret is required when deploy is enabled"
+            exit 1
+          fi
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+
+      - name: Publish output
+        if: ${{ inputs.deploy }}
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          export DEPLOY_IDENTITY_FILE="$HOME/.ssh/deploy_key"
+          export DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          if [[ -z "${DEPLOY_HOST:-}" || -z "${DEPLOY_USER:-}" || -z "${DEPLOY_PATH:-}" ]]; then
+            echo "::error::Deployment secrets DEPLOY_HOST, DEPLOY_USER and DEPLOY_PATH are required"
+            exit 1
+          fi
+          bash scripts/publish.sh out/nature
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f "$HOME/.ssh/deploy_key"
+
+      - name: Job summary
+        if: always()
+        env:
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+          DEPLOY_REQUESTED: ${{ inputs.deploy }}
+        run: |
+          {
+            echo "### HLS run result: ${{ job.status }}"
+            echo ""
+            echo "- Bounded run length: ${DURATION_MINUTES} minute(s)"
+            echo "- Deploy requested: ${DEPLOY_REQUESTED}"
+            echo "- Artifact: \`hls-output\` (retained 3 days)"
+            echo "- Note: this run stops at the configured duration; it is not continuous streaming."
+          } >> "$GITHUB_STEP_SUMMARY"

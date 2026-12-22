@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Environment, tests and branding test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg and rsync
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg rsync
+          ffmpeg -version | head -n 1
+          ffprobe -version | head -n 1
+
+      - name: Environment check
+        env:
+          CONFIG_FILE: none
+          SOURCE_URL: https://example.invalid/configured-source.m3u8
+        run: |
+          set -euo pipefail
+          bash scripts/check_env.sh --config-only
+          bash scripts/check_env.sh
+
+      - name: Watermark assets are in sync with generator
+        run: node scripts/make_watermark.mjs --check
+
+      - name: Unit tests (config, playlist, cleanup, publish dry-run)
+        run: bash tests/run_tests.sh
+
+      - name: Branding test (synthetic source, overlay visibility)
+        run: bash scripts/brand_test.sh test-artifacts/branding
+
+      - name: HLS integration test (local synthetic source, restart continuity)
+        run: bash tests/integration_hls.sh
+
+      - name: Upload test artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-artifacts-${{ github.run_id }}
+          path: test-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Job summary
+        if: always()
+        run: |
+          {
+            echo "### CI result: ${{ job.status }}"
+            echo ""
+            echo "- Environment + ffmpeg install: ${{ job.status }}"
+            echo "- Watermark asset sync check"
+            echo "- Unit tests, branding test, HLS integration test"
+            echo "- Artifacts: \`ci-artifacts-${{ github.run_id }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,96 @@
+name: Deploy HLS Artifact
+
+# Deployment interface: publishes the hls-output artifact produced by a
+# previous "HLS Run (bounded)" workflow run to the configured host.
+# Segments are uploaded first, then the playlist is replaced atomically
+# (upload to index.m3u8.upload + rename). Nothing is published unless it
+# passes scripts/validate_hls.sh.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run ID of an "HLS Run (bounded)" workflow that uploaded the hls-output artifact'
+        required: true
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: deploy-hls
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Publish HLS artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate run ID and download artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "::error::run_id must be a numeric workflow run ID"
+            exit 1
+          fi
+          mkdir -p out/nature
+          gh run download "$RUN_ID" -n hls-output -D out/nature
+
+      - name: Validate downloaded HLS
+        run: bash scripts/validate_hls.sh out/nature
+
+      - name: Prepare SSH key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DEPLOY_SSH_KEY" ]]; then
+            echo "::error::DEPLOY_SSH_KEY secret is not configured (see docs/deployment.md)"
+            exit 1
+          fi
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+
+      - name: Publish HLS
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+          CONFIG_FILE: none
+        run: |
+          set -euo pipefail
+          export DEPLOY_IDENTITY_FILE="$HOME/.ssh/deploy_key"
+          export DEPLOY_PORT="${DEPLOY_PORT:-22}"
+          if [[ -z "${DEPLOY_HOST:-}" || -z "${DEPLOY_USER:-}" || -z "${DEPLOY_PATH:-}" ]]; then
+            echo "::error::Deployment secrets DEPLOY_HOST, DEPLOY_USER and DEPLOY_PATH are required"
+            exit 1
+          fi
+          bash scripts/publish.sh out/nature
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f "$HOME/.ssh/deploy_key"
+
+      - name: Job summary
+        if: always()
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          {
+            echo "### Deploy result: ${{ job.status }}"
+            echo ""
+            echo "- Source artifact run ID: \`${RUN_ID}\`"
+            echo "- Playlist is replaced atomically after uploading segments."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,17 @@
+# Local configuration (may contain source URLs / deployment details)
+config/channel.env
+config/*.local.env
+
+# Generated output and logs
+out/
+logs/
+*.log
+
+# Local test/CI artifacts
+test-artifacts/
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/
